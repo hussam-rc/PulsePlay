@@ -5,7 +5,7 @@ import { HighlightsView } from '../live/HighlightsView';
 import { clearMoments } from '../live/highlights';
 import { t } from '../i18n';
 import { LangSwitch } from '../ui/LangSwitch';
-import { LiveHost, rpc, saveHost, savedHost } from '../live/controllers';
+import { LiveHost, rpc, saveHost, savedHost, saveScreen } from '../live/controllers';
 import { Presenter, useController } from '../live/Presenter';
 import type { View } from '../live/view';
 import { Chip } from '../ui/bits';
@@ -122,7 +122,7 @@ function HostLiveFor({ e, expKey, practiceTo }: { e: Experience; expKey: string;
         <span className="ms-auto"><button className="btn-ghost !min-h-[38px] !px-3 text-sm" onClick={() => setConfirmEnd(true)} data-testid="end">{t('hl.end')}</button></span>
       </div>
       <RoomBrandBar code={c.code} />
-      <Presenter c={c} joinUrl={joinUrlFor(c.code)} onEnd={() => setConfirmEnd(true)} onKick={(seat, name) => { if (confirm(t('stage.kickQ', { name }))) c.kick(seat); }} />
+      <Presenter c={c} joinUrl={joinUrlFor(c.code)} extra={<button className="btn-ghost" onClick={async () => { const w = window.open('about:blank', 'pp-projector', 'popup,width=1280,height=760'); try { const { data } = await rpc<string>('pp_screen_token', { p_code: c.code, p_token: savedHost()?.token ?? '' }); saveScreen({ code: c.code, token: data, at: Date.now() }); if (w) w.location.href = `${location.pathname}#/screen`; } catch (e) { w?.close(); setErr((e as Error).message); } }} data-testid="open-screen">🖥 {t('oa.screen.open')}</button>} onEnd={() => setConfirmEnd(true)} onKick={(seat, name) => { if (confirm(t('stage.kickQ', { name }))) c.kick(seat); }} />
       {confirmEnd && <div className="fixed inset-0 z-50 bg-black/40 grid place-items-center p-4" role="dialog" aria-modal="true" aria-labelledby="end-title">
         <div className="card p-6 max-w-md grid gap-3"><h2 id="end-title" className="text-xl font-extrabold">{t('hl.endQ')}</h2>
           <p className="text-ink-soft">{t('hl.endText')}</p>
