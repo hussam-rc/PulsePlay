@@ -47,7 +47,9 @@ with sync_playwright() as pw:
     ar = phones[1]
     ok(ar.evaluate('document.documentElement.dir') == 'rtl' and not ar.evaluate('document.documentElement.scrollWidth > innerWidth + 1'), 'arabic phone: right-to-left, no sideways scrolling at 375 px')
     ar.reload(); ar.wait_for_selector('[data-testid=oa-mine]', timeout=15000); ok('هادئ' in ar.inner_text('[data-testid=oa-mine]'), 'phone reload restores own answer')
-    d.wait_for_selector('[data-testid=oa-approve-all]', timeout=15000); d.click('[data-testid=oa-approve-all]')
+    # "Show all" approves exactly what the host has on the list, so wait until both answers are listed
+    d.wait_for_function("(document.querySelector('[data-testid=oa-tab-pending]')?.innerText || '').includes('(2)')", timeout=15000)
+    d.click('[data-testid=oa-approve-all]')
     d.wait_for_function("document.querySelectorAll('[data-testid=oa-word]').length === 2", timeout=10000); d.wait_for_timeout(900)
     bx = d.eval_on_selector_all('[data-testid=oa-word]', 'els => els.map(e => { const r = e.getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom]; })')
     ok(not (min(bx[0][2], bx[1][2]) > max(bx[0][0], bx[1][0]) and min(bx[0][3], bx[1][3]) > max(bx[0][1], bx[1][1])), 'projector: Latin and Arabic words shown without overlap')
