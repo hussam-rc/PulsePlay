@@ -4,6 +4,18 @@ Purpose: confirm on real hardware what the API and CI tests could not. **Record 
 
 Status: **not yet performed** (prepared 28 Nov 2026).
 
+## Session details (fill in when scheduled)
+
+| Item | Value |
+|---|---|
+| Test date and time (Zurich) | _to be assigned_ |
+| Location / call link | _to be assigned_ |
+| Host (H) | Hussam |
+| Tester A (iPhone, Safari) | _name to be assigned_ |
+| Tester B (Android, Chrome) | _name to be assigned_ |
+| Projector (P) | _second display, TV or projector, to be confirmed_ |
+| Where evidence is stored | _folder or link for the record and screenshots_ |
+
 ## Roles and setup
 
 | Role | Who | Device | Needs |
