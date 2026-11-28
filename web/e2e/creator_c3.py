@@ -82,6 +82,8 @@ with sync_playwright() as pw:
     ok('Published version 1' in d.inner_text('[data-testid=msg]'), 'publish: version 1 accepted by server-side validation')
     d.locator('[data-testid=question]').nth(1).locator('[data-testid=q-archive]').click(); d.wait_for_selector('text=✓ All changes saved', timeout=10000)
     d.click('[data-testid=publish]'); d.wait_for_function("document.querySelector('[data-testid=msg]')?.innerText.includes('Published version 2')", timeout=10000)
+    try: d.wait_for_function("document.body.innerText.includes('v1 (') && document.body.innerText.includes('v2 (')", timeout=8000)  # the version list reloads after the message
+    except Exception: pass
     ok('v1 (' in d.inner_text('body') and 'v2 (' in d.inner_text('body'), 'publish: a change creates version 2; version 1 is kept')
     d.reload(); d.wait_for_selector('[data-testid=bank]')
     ok(d.locator('[data-testid=q-archived]').count() == 2 and d.input_value('[data-testid=question] >> nth=2 >> [data-testid=q-group]') == 'Recognition', 'edit: bank settings, archive and categories survive refresh')
