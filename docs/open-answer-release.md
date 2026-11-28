@@ -13,7 +13,7 @@ Open Answer is a generic PulsePlay question type. It is not tied to Ego Check. A
 
 | Part | Change |
 |---|---|
-| Database | `20261128_0200_pp_open_answers.sql`: table `pp.open_answers`, `pp.open_submit`, moderation through `pp.host_command`, and the open view in `pp._state`. Additive; no existing data changes. |
+| Database | `20261128_0200_pp_open_answers.sql`: tables `pp.open_answers` and `pp.screen_tokens`, `pp.open_submit`, moderation through `pp.host_command`, the open view in `pp._state`, a read-only projector state, and the cleanup job extended to open answers. Additive; no existing data changes. |
 | Edge Functions | `publish` and `draft-questions` carry the schema copy with the `open` type. They must be redeployed, or publishing an open question is refused (a safe failure). |
 | Frontend | Creator Studio settings, phone input, projector (cloud / wall / list), host moderation panel, projector window (`#/screen`), practice mode. |
 
@@ -48,11 +48,12 @@ Both PRs redefine `pp._state`. Open Answer's definition is a **superset**: it co
    - Confirm that `pp.open_answers` holds no rows for that session. Delete the test game only with approval.
 8. **Monitor for 7 days:** API errors, `rate_limits` growth, and the row count in `pp.open_answers` (it should return to 0 between events).
 
-**Rollback** (no participant data outside open answers is affected):
+**Rollback (non-destructive):**
 1. Unpublish games that contain open questions.
 2. Revert the frontend commit.
-3. Run `supabase/manual/rollback_20261128_open_answers.sql`. This deletes the open answers.
+3. Run `supabase/manual/rollback_20261128_open_answers.sql`. It removes the submission and projector RPCs and restores the previous shared functions (`_state` with the scoring v2 line, `host_command`, `my_state`, `_timing`, `_public_activity`, `cleanup`). Stored answers are **not** deleted; they leave through the normal retention (room end, expiry purge, cleanup job).
 4. Redeploy the previous Edge Functions.
+5. Only with separate approval: `supabase/manual/purge_20261128_open_answers.sql` drops the tables.
 
 ## Retention
 
@@ -61,7 +62,8 @@ Both PRs redefine `pp._state`. Open Answer's definition is a **superset**: it co
   - the participant uses "forget me" or is removed by the host;
   - the room expires (24 h after creation) and is purged the next time any room is created.
 - **Summaries:** keep counts only (`{n}` per open question), never words.
-- **Residual:** an abandoned room can keep its texts until the next room is created after expiry. The scheduled cleanup job (`ops/cleanup-job`) would close this gap, but its schedule is not approved yet.
+- **Cleanup job** (`pp.cleanup`, installed 25 Nov, report-only): now also counts and deletes open answers and projector tokens of rooms that expired more than 1 h ago and have been idle for 2 h. Dry run, advisory lock (idempotent), counts-only run log (`pp.cleanup_runs`), a `LOG` line per run, and `pp.cleanup_health.stale` for monitoring.
+- **Residual until the schedule is approved:** an abandoned room keeps its texts until the next room is created after expiry (that purge runs on room creation). Scheduling the daily job, first as a dry run, needs separate approval (`supabase/manual/pp_cleanup_schedule.sql`).
 
 ## Known limits and open risks
 
@@ -75,6 +77,6 @@ Both PRs redefine `pp._state`. Open Answer's definition is a **superset**: it co
   - 80 concurrent participants (about 140 answers) were tested against a local Postgres, not production.
   - A projector window doubles that host's polling (every 700 ms).
 - **Word cloud:** shows the first 120 distinct answers. The wall shows the latest 60, and the list the top 12.
-- **Projector window:** uses the host session saved in the same browser profile, so anyone at the host's computer can open it.
+- **Projector window:** gets its own read-only display token from the host (kept in browser storage, never in the URL). The server refuses it for every host command and for the moderation queue; its state contains only approved, visible answers without flags or seat ids.
 - **Translations:** the Arabic copy was rewritten to avoid number-agreement errors, but it still needs a native-speaker review. German and French remain draft.
 - **Solo play:** a self-paced game treats an open question as a private note kept on the device.
