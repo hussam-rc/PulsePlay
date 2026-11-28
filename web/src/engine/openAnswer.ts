@@ -51,7 +51,9 @@ const fold = (w: string) => w.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g
   .replace(/(.)\1{2,}/g, '$1$1');
 const BLOCKFOLD = new Set(BLOCK.map(fold));
 export function isFlagged(text: string): boolean {
-  const words = cleanAnswer(text).toLowerCase().split(/[^\p{L}\p{N}@$!|]+/u).filter(Boolean);
+  // Combining marks (\p{M}, e.g. Arabic harakat) belong to their word: splitting on them would let a blocked word
+  // written with vowel marks slip through. Same rule as pp._open_flag (marks removed before splitting).
+  const words = cleanAnswer(text).toLowerCase().split(/[^\p{L}\p{M}\p{N}@$!|]+/u).filter(Boolean);
   return words.some(w => BLOCKSET.has(w) || BLOCKFOLD.has(fold(w)) || BLOCKFOLD.has(fold(w).replace(/(.)\1+/g, '$1')));
 }
 

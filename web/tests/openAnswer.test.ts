@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import migration from '../../supabase/migrations/20261128_0200_pp_open_answers.sql?raw';
+import flagFix from '../../supabase/migrations/20261128_0400_pp_open_flag_marks.sql?raw';
 import clientRules from '../src/engine/openAnswer.ts?raw';
 import stateCombined from '../../supabase/manual/pp_state_combined.sql?raw';
 import { Experience, OpenActivity as OpenSchema, validateExperience, timingOf } from '../src/engine/schema';
@@ -60,6 +61,14 @@ describe('open answer rules (shared by phone, practice engine and server)', () =
   it('flags common offensive words in EN/DE/FR/AR, including leetspeak, without false positives', () => {
     for (const w of ['sh1t', 'F U C K'.replace(/ /g, ''), 'Arschloch', 'putain', 'شرموط']) expect(isFlagged(w), w).toBe(true);
     for (const w of ['Shitake', 'Scunthorpe', 'class', 'كلب', 'Dick Fosbury', 'nazi history']) expect(isFlagged(w), w).toBe(false);
+    // Arabic vowel marks and tatweel must not hide a blocked word (production database uses ICU; see 20261128_0400).
+    for (const w of ['حَقِير', 'قَحْبَة', 'حقـــير', 'you are حَقِير']) expect(isFlagged(w), w).toBe(true);
+    for (const w of ['كَلْب', 'مُتَحَمِّس جداً', 'فريق ١٢٣']) expect(isFlagged(w), w).toBe(false);
+  });
+  it('the latest database flag rule keeps the same blocklist and removes vowel marks before splitting', () => {
+    const list = (x: string) => x.match(/_open_flag[\s\S]*?unnest\(array\[([\s\S]*?)\]\)/)![1];
+    expect(list(flagFix)).toBe(list(migration));
+    expect(flagFix).toContain("regexp_split_to_table(regexp_replace(lower(_open_clean(t)), '[\\u064B-\\u065F\\u0670\\u0640]', '', 'g')");
   });
   it('the manual combined pp._state is identical to the migration (integration with scoring v2)', () => {
     const block = (x: string) => x.slice(x.indexOf('create or replace function pp._state('), x.indexOf('end $$;', x.indexOf('create or replace function pp._state(')) + 7);
