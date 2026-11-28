@@ -341,3 +341,118 @@ revoke all on function public.pp_open_submit(text, text, text, uuid) from public
 grant execute on function public.pp_open_submit(text, text, text, uuid) to anon, authenticated;
 revoke all on function pp._open_command(pp.sessions, text, jsonb), pp._open_view(pp.sessions, jsonb, boolean),
   pp.open_submit(text, text, text, uuid) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Projector window: a separate, read-only display token per room. It can read what the big screen shows and nothing
+-- else: it is never accepted by pp.host_command (moderation, next, end), and its state carries only answers that are
+-- approved, visible and not cleared, without moderation flags or the seat ids used to remove people.
+-- The token travels between the host's windows through the browser's own storage, never in a URL.
+create table pp.screen_tokens (
+  session_id uuid primary key references pp.sessions(id) on delete cascade,
+  token_hash text not null,
+  created_at timestamptz not null default now()
+);
+alter table pp.screen_tokens enable row level security;   -- no policies: only the functions below use it
+revoke all on pp.screen_tokens from public, anon, authenticated;
+
+-- Host only. Each call replaces the previous token, so an old projector window stops working.
+create or replace function pp.screen_token(p_code text, p_token text) returns text language plpgsql set search_path = pp, extensions as $$
+declare s sessions; t text := encode(gen_random_bytes(24), 'hex');
+begin
+  s := _session(p_code);
+  if s.id is null or not _is_host(s.id, p_token) then raise exception 'not host'; end if;
+  insert into screen_tokens(session_id, token_hash) values (s.id, _hash(t))
+    on conflict (session_id) do update set token_hash = excluded.token_hash, created_at = now();
+  return t;
+end $$;
+
+create or replace function pp.screen_state(p_code text, p_screen text) returns jsonb language plpgsql set search_path = pp as $$
+declare s sessions; st jsonb; o jsonb;
+begin
+  s := _session(p_code);
+  if s.id is null then return jsonb_build_object('now', _ms(now()), 'ended', true); end if;
+  if not exists(select 1 from screen_tokens where session_id = s.id and token_hash = _hash(coalesce(p_screen, ''))) then raise exception 'not a screen'; end if;
+  perform _tick(s.id);
+  st := _state(s.id, true);
+  if st ? 'names' then   -- lobby names stay on the join screen; seat ids (used to remove people) do not
+    st := jsonb_set(st, '{names}', coalesce((select jsonb_agg(n - 'i') from jsonb_array_elements(st->'names') n), '[]'::jsonb));
+  end if;
+  o := st->'open';
+  if o is not null then
+    st := jsonb_set(st, '{open,items}', case when coalesce((o->>'visible')::boolean, false) then coalesce((
+      select jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', x->'id', 't', x->'t', 'k', x->'k', 's', 'shown', 'f', false, 'at', x->'at', 'sa', x->'sa')))
+      from jsonb_array_elements(o->'items') x
+      where x->>'s' = 'shown' and (o->'clearedAt' is null or coalesce((x->>'sa')::bigint, (x->>'at')::bigint) > (o->>'clearedAt')::bigint)), '[]'::jsonb)
+      else '[]'::jsonb end);
+  end if;
+  return st;
+end $$;
+
+create or replace function public.pp_screen_token(p_code text, p_token text) returns text
+  language sql security definer set search_path = '' as $$ select pp.screen_token(p_code, p_token) $$;
+create or replace function public.pp_screen_state(p_code text, p_screen text) returns jsonb
+  language sql security definer set search_path = '' as $$ select pp.screen_state(p_code, p_screen) $$;
+revoke all on function public.pp_screen_token(text, text), public.pp_screen_state(text, text) from public;
+grant execute on function public.pp_screen_token(text, text), public.pp_screen_state(text, text) to anon, authenticated;
+revoke all on function pp.screen_token(text, text), pp.screen_state(text, text) from public, anon, authenticated;
+
+-- ---------------------------------------------------------------------------------------------------------------
+-- Retention: the existing cleanup job (20261125_0100_pp_cleanup, report-only until its schedule is approved) also
+-- counts and deletes open answers and projector tokens of expired, idle rooms, explicitly and children first.
+-- Same retention windows as before; same dry-run, lock, run log and health view. Rollback restores the previous body.
+create or replace function pp.cleanup(p_dry_run boolean default true, p_batch int default 5000)
+returns jsonb language plpgsql security definer set search_path = pp as $$
+declare
+  grace   constant interval := interval '1 hour';  -- extra margin after a room's own 24 h expiry
+  idle    constant interval := interval '2 hours'; -- never touch a room whose phase changed recently
+  rl_keep constant interval := interval '1 day';   -- rate-limit windows are at most 1 hour long
+  ai_keep constant interval := interval '2 days';  -- AI quota counts the last 24 h
+  log_keep constant interval := interval '90 days';
+  run_id bigint; ids uuid[]; c jsonb;
+begin
+  if p_batch < 1 or p_batch > 50000 then raise exception 'batch must be 1..50000'; end if;
+  if not pg_try_advisory_xact_lock(hashtext('pp.cleanup')) then
+    return jsonb_build_object('skipped', 'another cleanup is running');
+  end if;
+  insert into cleanup_runs(dry_run) values (p_dry_run) returning id into run_id;
+
+  select coalesce(array_agg(id), '{}') into ids from (
+    select id from sessions
+    where expires_at < now() - grace and phase_started_at < now() - idle
+    order by expires_at limit p_batch) x;
+
+  c := jsonb_build_object(
+    'sessions',        cardinality(ids),
+    'session_secrets', (select count(*) from session_secrets where session_id = any(ids)),
+    'lobby',           (select count(*) from lobby where session_id = any(ids)),
+    'players',         (select count(*) from players where session_id = any(ids)),
+    'responses',       (select count(*) from responses r join players p on p.id = r.player_id where p.session_id = any(ids)),
+    'open_answers',    (select count(*) from open_answers where session_id = any(ids)),
+    'screen_tokens',   (select count(*) from screen_tokens where session_id = any(ids)),
+    'rate_limits',     (select count(*) from rate_limits where window_start < now() - rl_keep),
+    'ai_requests',     (select count(*) from ai_requests where at < now() - ai_keep),
+    'cleanup_runs',    (select count(*) from cleanup_runs where started_at < now() - log_keep),
+    'active_sessions_kept', (select count(*) from sessions where expires_at > now()),
+    'batch_limited',   cardinality(ids) = p_batch);
+
+  if not p_dry_run then
+    delete from open_answers where session_id = any(ids);
+    delete from screen_tokens where session_id = any(ids);
+    delete from responses r using players p where r.player_id = p.id and p.session_id = any(ids);
+    delete from players where session_id = any(ids);
+    delete from lobby where session_id = any(ids);
+    delete from session_secrets where session_id = any(ids);
+    delete from sessions where id = any(ids) and expires_at < now() - grace;  -- re-checked at delete time
+    delete from rate_limits where window_start < now() - rl_keep;
+    delete from ai_requests where at < now() - ai_keep;
+    delete from cleanup_runs where started_at < now() - log_keep and id <> run_id;
+  end if;
+
+  update cleanup_runs set finished_at = now(), counts = c where id = run_id;
+  raise log 'pp.cleanup run=% dry_run=% counts=%', run_id, p_dry_run, c;   -- counts only, never content
+  return c || jsonb_build_object('run', run_id, 'dry_run', p_dry_run);
+exception when others then
+  raise log 'pp.cleanup failed: %', sqlerrm;
+  raise;
+end $$;
+revoke all on function pp.cleanup(boolean, int) from public, anon, authenticated;

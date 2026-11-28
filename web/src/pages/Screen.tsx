@@ -1,15 +1,16 @@
 // Projector window: the big screen only, for a second display. No host controls and no moderation are ever shown here.
-// It reuses the host session saved in this browser (never a token in the URL); the host keeps controlling from the main window.
+// It uses a read-only display token issued by the host (kept in this browser's storage, never in the URL). The server never accepts
+// that token for host commands or the moderation queue, so this window cannot control or moderate the room.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { LiveHost, savedHost } from '../live/controllers';
+import { LiveScreen, savedScreen } from '../live/controllers';
 import { useController } from '../live/Presenter';
 import { StageView } from '../live/screens';
 import { joinUrlFor } from './HostLive';
 import { t } from '../i18n';
 
 export function Screen() {
-  const saved = useMemo(() => savedHost(), []);
-  const c = useMemo(() => (saved ? new LiveHost(saved.code, saved.token) : null), [saved]);
+  const saved = useMemo(() => savedScreen(), []);
+  const c = useMemo(() => (saved ? new LiveScreen(saved.code, saved.token) : null), [saved]);
   useEffect(() => () => c?.stop(), [c]);
   useController(c);
   const ref = useRef<HTMLDivElement>(null);

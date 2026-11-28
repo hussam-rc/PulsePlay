@@ -136,6 +136,12 @@ export class LiveHost extends Poller {
   kick(seat: string) { return this.command('kick' as Cmd, { seat }); }
 }
 
+/** Projector window: read-only. Uses its own display token, which the server never accepts for host commands. */
+export class LiveScreen extends Poller {
+  constructor(public code: string, screen: string) { super(() => rpc<View>('pp_screen_state', { p_code: code, p_screen: screen }), code); this.hostFast = true; }
+  async command() { /* a projector window cannot control the room */ }
+}
+
 export class LivePlayer extends Poller {
   my: MyState = { answers: {} };
   sending: Record<string, true> = {};
@@ -212,5 +218,9 @@ export interface SavedHost { code: string; token: string; experienceId: string; 
 export interface SavedPlayer { code: string; token: string; nickname: string; avatar: string; at: number; seat?: string }
 export const savedHost = (): SavedHost | null => { const h = get('pp_host'); return h && Date.now() - h.at < 24 * 3600e3 ? h : null; };
 export const saveHost = (h: SavedHost | null) => set('pp_host', h);
+/** Display token for the projector window: handed over through this browser's storage, never through a URL. */
+export interface SavedScreen { code: string; token: string; at: number }
+export const savedScreen = (): SavedScreen | null => { const s = get('pp_screen'); return s && Date.now() - s.at < 24 * 3600e3 ? s : null; };
+export const saveScreen = (s: SavedScreen | null) => set('pp_screen', s);
 export const savedPlayer = (code?: string): SavedPlayer | null => { const p = get('pp_player'); return p && Date.now() - p.at < 24 * 3600e3 && (!code || p.code === code) ? p : null; };
 export const savePlayer = (p: SavedPlayer | null) => set('pp_player', p);

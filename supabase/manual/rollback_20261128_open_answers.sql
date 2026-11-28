@@ -1,8 +1,13 @@
--- Rollback for 20261128_0200_pp_open_answers.sql: restores the previous functions and removes open answers (their words are deleted).
--- The restored pp._state keeps the scoring v2 line (inert without scoring v2), so this is safe whether or not #12 is deployed.
--- Unpublish experiences with open questions first; their rooms would otherwise reject those questions.
+-- Non-destructive rollback for 20261128_0200_pp_open_answers.sql.
+-- Stops new Open Answer submissions and projector-window access, and restores the previous shared functions.
+-- It does NOT delete any answers: pp.open_answers (and the room data it belongs to) stays until the normal retention
+-- removes it (room end, "forget me", expiry purge, or the cleanup job, whose cascade from sessions still applies).
+-- The restored pp._state keeps the scoring v2 line (inert without scoring v2), so this is safe with or without #12.
+-- Before running: unpublish experiences that contain open questions (their rooms would show them as unknown).
+-- Dropping the table itself is a separate, approval-only step: supabase/manual/purge_20261128_open_answers.sql.
 drop function if exists public.pp_open_submit(text, text, text, uuid);
-drop function if exists pp.open_submit(text, text, text, uuid);
+drop function if exists public.pp_screen_token(text, text);
+drop function if exists public.pp_screen_state(text, text);
 
 create or replace function pp._state(p_id uuid, p_host boolean) returns jsonb language plpgsql stable set search_path = pp as $$
 declare s sessions; a jsonb; reveal jsonb := null; grp jsonb := null; board jsonb := null; mn int; rv text; kind text; answered int; joined int;
@@ -147,14 +152,62 @@ create or replace function pp._public_activity(a jsonb) returns jsonb language s
     'options', (select jsonb_agg(jsonb_strip_nulls(jsonb_build_object('id', o->'id', 'text', o->'text', 'emoji', o->'emoji')) order by n)
                 from jsonb_array_elements(a->'options') with ordinality as t(o, n))))
 $$;
-drop function if exists pp._open_command(pp.sessions, text, jsonb);
-drop function if exists pp._open_view(pp.sessions, jsonb, boolean);
-drop function if exists pp._open_reason(text);
-drop function if exists pp._open_markup(text);
-drop function if exists pp._open_flag(text);
-drop function if exists pp._open_fold(text);
-drop function if exists pp._open_link(text);
-drop function if exists pp._open_key(text);
-drop function if exists pp._open_clean(text);
-drop function if exists pp._activity_by_id(jsonb, text);
-drop table if exists pp.open_answers;
+-- previous cleanup job body (20261125_0100_pp_cleanup); the job stays report-only unless separately approved
+create or replace function pp.cleanup(p_dry_run boolean default true, p_batch int default 5000)
+returns jsonb language plpgsql security definer set search_path = pp as $$
+declare
+  -- Retention (also documented in docs/CLEANUP.md):
+  grace   constant interval := interval '1 hour';  -- extra margin after a room's own 24 h expiry
+  idle    constant interval := interval '2 hours'; -- never touch a room whose phase changed recently
+  rl_keep constant interval := interval '1 day';   -- rate-limit windows are at most 1 hour long
+  ai_keep constant interval := interval '2 days';  -- AI quota counts the last 24 h
+  log_keep constant interval := interval '90 days';
+  run_id bigint; ids uuid[]; c jsonb;
+begin
+  if p_batch < 1 or p_batch > 50000 then raise exception 'batch must be 1..50000'; end if;
+  -- One run at a time; a second concurrent call returns immediately (idempotent, no double work).
+  if not pg_try_advisory_xact_lock(hashtext('pp.cleanup')) then
+    return jsonb_build_object('skipped', 'another cleanup is running');
+  end if;
+  insert into cleanup_runs(dry_run) values (p_dry_run) returning id into run_id;
+
+  -- Expired AND idle rooms only. Active rooms (not expired, or with a recent phase change) are never selected.
+  select coalesce(array_agg(id), '{}') into ids from (
+    select id from sessions
+    where expires_at < now() - grace and phase_started_at < now() - idle
+    order by expires_at limit p_batch) x;
+
+  c := jsonb_build_object(
+    'sessions',        cardinality(ids),
+    'session_secrets', (select count(*) from session_secrets where session_id = any(ids)),
+    'lobby',           (select count(*) from lobby where session_id = any(ids)),
+    'players',         (select count(*) from players where session_id = any(ids)),
+    'responses',       (select count(*) from responses r join players p on p.id = r.player_id where p.session_id = any(ids)),
+    'rate_limits',     (select count(*) from rate_limits where window_start < now() - rl_keep),
+    'ai_requests',     (select count(*) from ai_requests where at < now() - ai_keep),
+    'cleanup_runs',    (select count(*) from cleanup_runs where started_at < now() - log_keep),
+    'active_sessions_kept', (select count(*) from sessions where expires_at > now()),
+    'batch_limited',   cardinality(ids) = p_batch);
+
+  if not p_dry_run then
+    -- Children first, explicitly, so nothing depends on cascades and nothing outside these rooms is touched.
+    delete from responses r using players p where r.player_id = p.id and p.session_id = any(ids);
+    delete from players where session_id = any(ids);
+    delete from lobby where session_id = any(ids);
+    delete from session_secrets where session_id = any(ids);
+    delete from sessions where id = any(ids) and expires_at < now() - grace;  -- re-checked at delete time
+    delete from rate_limits where window_start < now() - rl_keep;
+    delete from ai_requests where at < now() - ai_keep;
+    delete from cleanup_runs where started_at < now() - log_keep and id <> run_id;
+  end if;
+
+  update cleanup_runs set finished_at = now(), counts = c where id = run_id;
+  raise log 'pp.cleanup run=% dry_run=% counts=%', run_id, p_dry_run, c;
+  return c || jsonb_build_object('run', run_id, 'dry_run', p_dry_run);
+exception when others then
+  -- The whole run is rolled back (nothing deleted, no run row); cleanup_health.stale then turns true.
+  raise log 'pp.cleanup failed: %', sqlerrm;
+  raise;
+end $$;
+
+revoke all on function pp.cleanup(boolean, int) from public, anon, authenticated;

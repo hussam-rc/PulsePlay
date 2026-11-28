@@ -214,6 +214,57 @@ insert into t select 'retention: expired room purged with its answers', count(*)
 delete from pp.sessions where code = current_setting('t.code3');
 insert into t select 'forget me: the participant''s answers are deleted', count(*) = 0, count(*)::text from pp.open_answers o join pp.sessions s on s.id = o.session_id where s.code = current_setting('t.code2');
 delete from pp.sessions where code = current_setting('t.code2');
+-- projector window: a read-only display token that can never moderate
+set role anon;
+do $$ declare c jsonb; code text; h text; tok text; scr text; scr2 text; st jsonb; r jsonb; begin
+  c := pg_temp.room(); code := c->>'code'; h := c->>'hostToken';
+  tok := public.pp_join(code, 'Scr', '🦊', null, true)->>'token';
+  begin perform public.pp_screen_token(code, tok); insert into t values ('screen token: a participant cannot get one', false, null);
+  exception when others then insert into t values ('screen token: a participant cannot get one', sqlerrm like '%not host%', sqlerrm); end;
+  scr := public.pp_screen_token(code, h);
+  st := public.pp_screen_state(code, scr);
+  insert into t values ('screen state: lobby names without seat ids', jsonb_array_length(st->'names') = 1 and not (st->'names'->0 ? 'i'), st->>'names');
+  perform public.pp_host_command(code, h, 'next'); perform public.pp_host_command(code, h, 'next'); perform public.pp_host_command(code, h, 'next');
+  perform public.pp_open_submit(tok, 'w1', 'Shown'); perform public.pp_open_submit(tok, 'w1', 'Pending'); r := public.pp_open_submit(tok, 'w1', 'sh1t');
+  perform public.pp_host_command(code, h, 'open_approve', jsonb_build_object('ids', (select jsonb_agg(x->'id') from jsonb_array_elements(public.pp_host_state(code, h)->'open'->'items') x where x->>'t' = 'Shown')));
+  st := public.pp_screen_state(code, scr);
+  insert into t values ('screen state: only approved, visible answers; no pending or flagged texts, no flags',
+    jsonb_array_length(st->'open'->'items') = 1 and st->'open'->'items'->0->>'t' = 'Shown' and st::text not like '%Pending%' and st::text not like '%sh1t%'
+    and (st->'open'->'items'->0->>'f')::boolean = false, st->>'open');
+  foreach r in array array['"next"', '"open_approve"', '"open_hide"', '"open_reveal"', '"open_clear"', '"end"']::jsonb[] loop
+    begin perform public.pp_host_command(code, scr, r #>> '{}', jsonb_build_object('ids', jsonb_build_array())); insert into t values ('screen token refused by host_command: ' || (r #>> '{}'), false, null);
+    exception when others then insert into t values ('screen token refused by host_command: ' || (r #>> '{}'), sqlerrm like '%not host%', sqlerrm); end;
+  end loop;
+  begin perform public.pp_host_state(code, scr); insert into t values ('screen token cannot read the host state (moderation queue)', false, null);
+  exception when others then insert into t values ('screen token cannot read the host state (moderation queue)', sqlerrm like '%not host%', sqlerrm); end;
+  begin perform public.pp_screen_state(code, 'wrong'); insert into t values ('screen state: wrong token refused', false, null);
+  exception when others then insert into t values ('screen state: wrong token refused', sqlerrm like '%not a screen%', sqlerrm); end;
+  begin perform public.pp_screen_state(code, h); insert into t values ('screen state: the host token is not a screen token', false, null);
+  exception when others then insert into t values ('screen state: the host token is not a screen token', sqlerrm like '%not a screen%', sqlerrm); end;
+  scr2 := public.pp_screen_token(code, h);
+  begin perform public.pp_screen_state(code, scr); insert into t values ('screen token: a new one replaces the old one', false, null);
+  exception when others then insert into t values ('screen token: a new one replaces the old one', sqlerrm like '%not a screen%' and public.pp_screen_state(code, scr2) ? 'open', sqlerrm); end;
+  perform public.pp_host_command(code, h, 'open_clear');
+  insert into t values ('screen state after clear: nothing shown', jsonb_array_length(public.pp_screen_state(code, scr2)->'open'->'items') = 0, null);
+  perform set_config('t.code4', code, false);
+end $$;
+reset role;
+insert into t select 'screen tokens not readable by browsers', not has_table_privilege('anon', 'pp.screen_tokens', 'select'), null;
+-- cleanup job: counts and removes open answers of expired, idle rooms; dry run deletes nothing; active rooms untouched
+update pp.sessions set expires_at = now() - interval '3 hours', phase_started_at = now() - interval '3 hours' where code = current_setting('t.code4');
+do $$ declare r jsonb; n int; begin
+  r := pp.cleanup(true);
+  select count(*) into n from pp.open_answers o join pp.sessions s on s.id = o.session_id where s.code = current_setting('t.code4');
+  insert into t values ('cleanup dry run: reports open answers and screen tokens, deletes nothing', (r->>'open_answers')::int >= 3 and (r->>'screen_tokens')::int >= 1 and n = 3, r::text);
+  insert into t values ('cleanup run log: counts only, no answer text', (select counts::text not like '%Shown%' from pp.cleanup_runs order by id desc limit 1), null);
+end $$;
+do $$ declare r jsonb; begin
+  r := pp.cleanup(false);
+  insert into t values ('cleanup real run: expired room, its answers and token removed', (select count(*) from pp.open_answers o where o.body in ('Shown', 'Pending')) = 0
+    and not exists(select 1 from pp.sessions where code = current_setting('t.code4')), r::text);
+  r := pp.cleanup(false);
+  insert into t values ('cleanup is idempotent: a second run finds nothing more', (r->>'sessions')::int = 0 and (r->>'open_answers')::int = 0, r::text);
+end $$;
 delete from pp.sessions where version_id in (select v.id from pp.experience_versions v join pp.experiences e on e.id = v.experience_id where e.slug = 'open-test');
 delete from pp.session_summaries where title = 'Open test'; delete from pp.experiences where slug = 'open-test';
 select case when ok then 'PASS' else 'FAIL' end || '  ' || name || coalesce('  [' || detail || ']', '') from t order by ok, name;

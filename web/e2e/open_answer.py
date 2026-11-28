@@ -4,7 +4,7 @@ Creator Studio -> practice -> publish -> live room with a projector, a host mode
 privacy, markup holding, duplicates, limits, edits, reconnection, offline retry, clear/remove surviving refreshes, reveal after
 closing, Arabic RTL, accessibility, 375 px phones, full screen without controls, and that the rest of the game still plays.
 Needs the test environment (test-env/start.sh). Usage: BASE=http://localhost:8789/PulsePlay/app/ python3 e2e/open_answer.py"""
-import os, json, time, threading, urllib.request
+import os, json, time, threading, urllib.request, urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from playwright.sync_api import sync_playwright
 BASE = os.environ.get('BASE', 'http://localhost:8789/PulsePlay/app/'); API = BASE.split('/PulsePlay')[0]
@@ -228,6 +228,20 @@ with sync_playwright() as pw:
     scr = pop.value; scr.wait_for_selector('[data-testid=oa-stage]', timeout=15000); scr.wait_for_selector('[data-testid=oa-word]', timeout=10000)
     ok(not scr.query_selector('[data-testid=oa-mod]') and not scr.query_selector('[data-testid=next]') and code not in scr.url and 'token' not in scr.url.lower(),
        'projector window: the cloud without any host controls; no code or token in its address')
+    scr_tok = scr.evaluate("JSON.parse(localStorage.getItem('pp_screen')).token")
+    host_tok = h.evaluate("JSON.parse(localStorage.getItem('pp_host')).token")
+    refused = []
+    for c_ in ('open_approve', 'open_hide', 'open_reveal', 'open_clear', 'next', 'end'):
+        try: rpc('pp_host_command', {'p_code': code, 'p_token': scr_tok, 'p_cmd': c_, 'p_args': {'ids': []}}); refused.append(False)
+        except urllib.error.HTTPError as e: refused.append('not host' in e.read().decode())
+    try: rpc('pp_host_state', {'p_code': code, 'p_token': scr_tok}); qok = False
+    except urllib.error.HTTPError as e: qok = 'not host' in e.read().decode()
+    ok(scr_tok != host_tok and all(refused) and qok, f'projector window: its own display token; the server refuses it for every host command and for the moderation queue ({refused}, {qok})')
+    sst = rpc('pp_screen_state', {'p_code': code, 'p_screen': scr_tok})
+    pend = [x['id'] for x in rpc('pp_host_state', {'p_code': code, 'p_token': host_tok})['open']['items'] if x['s'] != 'shown']
+    shown_ids = [x['id'] for x in sst['open']['items']]
+    ok(pend and not set(pend) & set(shown_ids) and all(not x['f'] for x in sst['open']['items']) and 'sh1t' not in json.dumps(sst) and '<b>bold</b>' not in json.dumps(sst),
+       f'projector window state: none of the {len(pend)} waiting or removed answers (incl. flagged and code-like), no moderation flags')
     # clear, then make sure nothing comes back after refreshing the host and the projector window
     h.click('[data-testid=oa-clear]'); h.wait_for_selector('[data-testid=oa-empty]', timeout=8000)
     ok('Screen cleared' in h.inner_text('[data-testid=oa-stage]'), 'clear: projector empties and says so')
