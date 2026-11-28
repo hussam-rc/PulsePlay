@@ -63,7 +63,7 @@ Both PRs redefine `pp._state`. Open Answer's definition is a **superset**: it co
   - the room expires (24 h after creation) and is purged the next time any room is created.
 - **Summaries:** keep counts only (`{n}` per open question), never words.
 - **Cleanup job** (`pp.cleanup`, installed 25 Nov, report-only): now also counts and deletes open answers and projector tokens of rooms that expired more than 1 h ago and have been idle for 2 h. Dry run, advisory lock (idempotent), counts-only run log (`pp.cleanup_runs`), a `LOG` line per run, and `pp.cleanup_health.stale` for monitoring.
-- **Residual until the schedule is approved:** an abandoned room keeps its texts until the next room is created after expiry (that purge runs on room creation). Scheduling the daily job, first as a dry run, needs separate approval (`supabase/manual/pp_cleanup_schedule.sql`).
+- **Residual while cleanup is report-only:** the daily job (`pp-cleanup-dry-run`, scheduled 28 Nov) only reports. An abandoned room keeps its texts until it expires and the next room is created (that purge runs on room creation) or until active deletion is approved. See [CLEANUP_ACTIVATION.md](CLEANUP_ACTIVATION.md).
 
 ## Known limits and open risks
 

@@ -1,13 +1,13 @@
 # Scheduled cleanup of expired rooms
 
-Status: **built and tested locally; not enabled in production.** Enabling needs Hussam's approval.
+Status (28 Nov 2026): **installed in production and scheduled daily in report-only mode** (`pp-cleanup-dry-run`, `pp.cleanup(true)`). **Active deletion is off** and needs Hussam's dated approval. Current configuration and safeguards: [CLEANUP_ACTIVATION.md](CLEANUP_ACTIVATION.md).
 
 ## What it deletes
 
 | Data | Deleted when | Why that is safe |
 |---|---|---|
 | A room (`pp.sessions`) | expired more than **1 hour** ago (rooms expire 24 h after creation) **and** no phase change for **2 hours** | Expired rooms can no longer be joined, played or read through the API (`pp_state` checks `expires_at`). The 2-hour idle rule is an extra guard. |
-| That room's host secret, lobby nicknames, player tokens and answers | together with the room, deleted explicitly child-first | They belong only to that room. Nothing else references them. |
+| That room's host secret, lobby nicknames, player tokens, answers, open answers and projector tokens | together with the room, deleted explicitly child-first | They belong only to that room. Nothing else references them. |
 | Rate-limit windows (`pp.rate_limits`) | older than **1 day** | Windows are at most 1 hour long; only the current one is read. |
 | AI request counters (`pp.ai_requests`) | older than **2 days** | The quota counts the last 24 hours (the quota function already trims these). |
 | Cleanup run log (`pp.cleanup_runs`) | older than **90 days** | Operational log only. |
@@ -40,13 +40,13 @@ Rooms that end normally are already removed by the host's "End" command. In prac
 
 2 active rooms, 0 expired rooms, 12 rate-limit rows. `pg_cron` is available but not installed. A first real run today would delete almost nothing.
 
-## To enable (needs approval)
+## Enabling
 
-1. Apply `20261125_0100_pp_cleanup.sql` (creates function, log and view; deletes nothing).
-2. Run `select pp.cleanup();` (dry run) and review the counts.
-3. Apply `supabase/manual/pp_cleanup_schedule.sql`: installs `pg_cron` and schedules a daily run at 03:17 UTC.
+1. Done (25 Nov): `20261125_0100_pp_cleanup.sql` (function, log and view; deletes nothing).
+2. Done (28 Nov): daily **report-only** schedule via `supabase/manual/pp_cleanup_schedule.sql` (same as migration `20261128_0300`): `select pp.cleanup(true)` at 03:17 UTC.
+3. Not done, needs approval: active deletion via the guarded `supabase/manual/pp_cleanup_enable_deletion.sql`.
 
-**Disable:** `select cron.unschedule('pp-cleanup');`. **Remove entirely:** `drop view pp.cleanup_health; drop function pp.cleanup(boolean, int); drop table pp.cleanup_runs;`.
+**Disable:** `select cron.unschedule('pp-cleanup-dry-run');` (or `'pp-cleanup'` if active deletion was ever enabled). **Remove entirely:** `drop view pp.cleanup_health; drop function pp.cleanup(boolean, int); drop table pp.cleanup_runs;`.
 
 ## Recovery limits
 
