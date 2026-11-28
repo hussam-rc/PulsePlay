@@ -30,9 +30,13 @@ jobs:
         env: { POSTGRES_PASSWORD: postgres }
         ports: ['5432:5432']
         options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
-    env: { PGHOST: localhost, PGUSER: postgres, PGPASSWORD: postgres, PGDATABASE: postgres }
+    env: { PGHOST: localhost, PGUSER: postgres, PGPASSWORD: postgres, PGDATABASE: pp }
     steps:
       - uses: actions/checkout@v4
+      - name: Create an ICU database (production uses the ICU locale provider; regex classes differ from libc)
+        run: |
+          psql -d postgres -v ON_ERROR_STOP=1 -c "create database pp template template0 encoding 'UTF8' locale_provider icu icu_locale 'en-US'"
+          test "$(psql -At -c "select datlocprovider from pg_database where datname = current_database()")" = "i"
       - name: Apply migrations (pp engine + seed) on a clean database
         run: |
           psql -v ON_ERROR_STOP=1 -q -f supabase/tests/setup_local.sql
@@ -40,7 +44,7 @@ jobs:
       - name: Integration tests
         run: |
           for t in supabase/tests/*_test.sql; do
-            out=$(psql -q -At -f "$t"); echo "$out"
+            out=$(psql -v ON_ERROR_STOP=1 -q -At -f "$t") || { echo "$out"; echo "::error::SQL error in $t"; exit 1; }; echo "$out"
             echo "$out" | grep -q "^FAIL" && exit 1 || true
           done
 
