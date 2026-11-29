@@ -197,7 +197,21 @@ with sync_playwright() as pw:
     with ThreadPoolExecutor(80) as ex: res = list(ex.map(participant, range(80)))
     statuses = [s for o, _ in res for s in o]; slowest = max(x for _, x in res)
     ok(statuses.count('ok') >= 110 and set(statuses) <= {'ok', 'duplicate'}, f'80 concurrent participants: {len(statuses)} answers, {statuses.count("ok")} ok, all in {time.time() - t0:.1f}s (slowest {slowest:.1f}s)')
-    h.click('[data-testid=oa-tab-pending]'); h.wait_for_selector('[data-testid=oa-approve-all]', timeout=10000); h.click('[data-testid=oa-approve-all]')
+    # "Show all" approves only the answers already on the host's list (by design: the host never approves what they have not
+    # seen). So: wait until the host's list has caught up with the server, press it, confirm on the server; bounded retries.
+    host_tok_burst = h.evaluate("JSON.parse(localStorage.getItem('pp_host')).token")
+    def unflagged_pending(): return [x for x in rpc('pp_host_state', {'p_code': code, 'p_token': host_tok_burst})['open']['items'] if x['s'] == 'pending' and not x['f']]
+    h.click('[data-testid=oa-tab-pending]')
+    attempts = 0
+    for attempts in range(1, 6):                                      # at most 5 rounds, each with explicit timeouts
+        want = len(unflagged_pending())
+        if want == 0: break
+        # settled: the host's button offers at least every unflagged answer the server holds (host poll caught up)
+        h.wait_for_function("n => { const b = document.querySelector('[data-testid=oa-approve-all]'); const m = b && b.innerText.match(/\\((\\d+)\\)/); return !!m && +m[1] >= n && !b.disabled }", arg=want, timeout=10000)
+        h.click('[data-testid=oa-approve-all]')
+        h.wait_for_function("() => !document.querySelector('[data-testid=oa-approve-all]') || !document.querySelector('[data-testid=oa-approve-all]').disabled", timeout=10000)
+    missing = unflagged_pending()
+    ok(not missing, f'large group: every unflagged answer approved after the burst ({len(missing)} still pending, {attempts} round(s) of "Show all")')
     h.wait_for_function("document.querySelectorAll('[data-testid=oa-word]').length >= 30", timeout=15000); h.wait_for_timeout(1200)
     n_words, over, inside = boxes_ok(h)
     ok(over == 0 and inside, f'large group: {n_words} words (Latin, Arabic, long, repeated), no overlaps ({over}), all inside the cloud ({inside})')
